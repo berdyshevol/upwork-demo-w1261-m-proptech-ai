@@ -11,7 +11,7 @@ import {
   type Role,
   type Status,
 } from "./data";
-import { money } from "./format";
+import { money, plural } from "./format";
 import { outreachTemplate } from "./templates";
 import { withTouches, type LiveContact, type Touches } from "./touches";
 
@@ -28,6 +28,8 @@ export const TOOL_ORDER = ["searchListings", "getOwner", "getContacts", "draftOu
 export type ToolName = (typeof TOOL_ORDER)[number];
 
 export interface SearchArgs {
+  /** Street address, matched loosely ("300 W 6th St", "300 west 6th street"). */
+  address?: string;
   city?: City;
   type?: PropertyType;
   status?: Status;
@@ -71,6 +73,42 @@ function pickNum(v: unknown, min: number, max: number): number | undefined {
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
+/** Lowercase, no punctuation, common street words abbreviated: "300 West 6th Street" -> "300 w 6th st". */
+export function normAddress(s: string): string {
+  const abbr: Record<string, string> = {
+    street: "st", avenue: "ave", road: "rd", boulevard: "blvd", lane: "ln", drive: "dr",
+    north: "n", south: "s", east: "e", west: "w", sixth: "6th",
+  };
+  return s
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, " ")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((w) => abbr[w] ?? w)
+    .join(" ");
+}
+
+/** Finds a street address in free text: a known listing address first, else anything shaped like "123 Main St". */
+export function findAddress(text: string): string | undefined {
+  const q = ` ${normAddress(text)} `;
+  const known = properties.find((p) => q.includes(` ${normAddress(p.address)} `) || q.includes(` ${normAddress(p.address).replace(/ (st|ave|rd|blvd|ln|dr)$/, "")} `));
+  if (known) return known.address;
+  const m = q.match(/ (\d{1,6}(?: [nsew])? [a-z0-9]+(?: [a-z]+)? (?:st|ave|rd|blvd|ln|dr|broadway|way|pkwy|hwy))(?= )/);
+  if (!m) return undefined;
+  return m[1]
+    .split(" ")
+    .map((w) => (/^[nsew]$/.test(w) ? w.toUpperCase() : w[0].toUpperCase() + w.slice(1)))
+    .join(" ");
+}
+
+/** True when the query names this address, with or without the street suffix ("300 W 6th" matches "300 W 6th St"). */
+export function addressMatches(propertyAddress: string, query: string): boolean {
+  const a = normAddress(propertyAddress);
+  const q = normAddress(query);
+  if (!/^\d+ \S/.test(q)) return false;
+  return a === q || a.startsWith(`${q} `) || q.startsWith(`${a} `);
+}
+
 /**
  * Turns untrusted plan JSON (from a model or a browser) into a valid pipeline:
  * unknown tools and arguments are dropped, steps are put in pipeline order,
@@ -88,6 +126,8 @@ export function normalizePlan(raw: unknown): Plan | null {
     const args = a && typeof a === "object" ? a : {};
     if (tool === "searchListings") {
       const sa: SearchArgs = {};
+      const address = typeof args.address === "string" ? args.address.replace(/[^A-Za-z0-9 .#-]/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) : "";
+      if (/^\d+ \S/.test(normAddress(address))) sa.address = address;
       const city = pickEnum(args.city, CITIES);
       const type = pickEnum(args.type, PROPERTY_TYPES);
       const status = pickEnum(args.status, STATUSES);
@@ -128,6 +168,8 @@ export function rulesPlan(question: string): Plan {
   const q = ` ${question.toLowerCase().replace(/[’']/g, "'")} `;
   const search: SearchArgs = {};
   let understood = false;
+  const address = findAddress(question);
+  if (address) search.address = address;
 
   for (const c of CITIES) if (q.includes(c.toLowerCase())) search.city = c;
   if (/multi-?family|apartment|multi family/.test(q)) search.type = "multifamily";
@@ -209,6 +251,7 @@ export function searchListings(args: SearchArgs): Property[] {
   return properties
     .filter(
       (p) =>
+        (!args.address || addressMatches(p.address, args.address)) &&
         (!args.city || p.city === args.city) &&
         (!args.type || p.type === args.type) &&
         (!args.status || p.status === args.status) &&
@@ -252,6 +295,7 @@ function describeSearch(a: SearchArgs, n: number): string {
   if (a.type) parts.push(a.type);
   parts.push(n === 1 ? "listing" : "listings");
   let s = parts.join(" ");
+  if (a.address) s += ` at ${a.address}`;
   if (a.city) s += ` in ${a.city}`;
   if (a.minUnits) s += ` with ${a.minUnits}+ units`;
   if (a.minPrice) s += ` over ${money(a.minPrice)}`;
@@ -286,7 +330,7 @@ export function execute(plan: Plan, touches: Touches = {}): ExecResult {
       searchArgs = step.args;
       res.properties = searchListings(step.args);
       summary = `${res.properties.length} ${describeSearch(step.args, res.properties.length)}`;
-      items = res.properties.map((p) => ({ id: p.id, label: p.address, sub: `${p.city} · ${p.type} · ${p.units} units · ${money(p.price)} · ${p.status}`, href: `/listings/${p.id}` }));
+      items = res.properties.map((p) => ({ id: p.id, label: p.address, sub: `${p.city} · ${p.type} · ${plural(p.units, "unit")} · ${money(p.price)} · ${p.status}`, href: `/listings/${p.id}` }));
     } else if (step.tool === "getOwner") {
       res.companies = getOwner(res.properties);
       summary = `${res.companies.length} owner ${res.companies.length === 1 ? "company" : "companies"} of record`;
@@ -299,11 +343,11 @@ export function execute(plan: Plan, touches: Touches = {}): ExecResult {
       const r = getContacts(res.properties, res.companies, step.args, people);
       res.contacts = r.contacts;
       considered = r.considered;
-      const who = step.args.side === "broker" ? "listing brokers" : "owner-side contacts";
+      const who = step.args.side === "broker" ? "listing broker" : "owner-side contact";
       summary =
         step.args.notContactedDays !== undefined
-          ? `${res.contacts.length} of ${considered.length} ${who} not reached in ${step.args.notContactedDays}+ days`
-          : `${res.contacts.length} ${who}`;
+          ? `${res.contacts.length} of ${plural(considered.length, who)} not reached in ${step.args.notContactedDays}+ days`
+          : plural(res.contacts.length, who);
       items = res.contacts.map((c) => ({ id: c.id, label: c.name, sub: `${c.title}, ${companyById(c.companyId)?.name} · last contact: ${ago(c)}`, href: `/contacts/${c.id}` }));
     } else {
       const targets = res.contacts.slice(0, step.args.limit);
@@ -333,13 +377,14 @@ function composeAnswer(r: ExecResult, s: SearchArgs, c: ContactArgs): string {
   const tools = r.plan.steps.map((x) => x.tool);
   const desc = describeSearch(s, r.properties.length);
   if (r.properties.length === 0) return `No ${describeSearch(s, 2)} in the sample data.`;
+  const are = r.properties.length === 1 ? "is" : "are";
   const out: string[] = [];
   if (tools.includes("getContacts")) {
     const days = c.notContactedDays;
     if (c.side === "broker") {
       out.push(
-        `${r.properties.length} ${desc} are listed by ${r.contacts.length} ${r.contacts.length === 1 ? "broker" : "brokers"}: ` +
-          listify(r.contacts.map((k) => `${k.name} (${companyById(k.companyId)?.name}, ${r.properties.filter((p) => p.brokerId === k.id).length} listings)`)) +
+        `${r.properties.length} ${desc} ${are} listed by ${plural(r.contacts.length, "broker")}: ` +
+          listify(r.contacts.map((k) => `${k.name} (${companyById(k.companyId)?.name}, ${plural(r.properties.filter((p) => p.brokerId === k.id).length, "listing")})`)) +
           ".",
       );
     } else if (r.contacts.length === 0) {
@@ -352,7 +397,7 @@ function composeAnswer(r: ExecResult, s: SearchArgs, c: ContactArgs): string {
       const lead =
         days !== undefined
           ? `${r.contacts.length} owner ${r.contacts.length === 1 ? "contact has" : "contacts have"} not been reached in ${days}+ days across ${new Set(r.contacts.map((k) => k.companyId)).size} of the ${r.companies.length} companies that own the ${r.properties.length} ${desc}: `
-          : `The ${r.properties.length} ${desc} are owned by ${r.companies.length} companies with ${r.contacts.length} contacts on file: `;
+          : `The ${r.properties.length} ${desc} ${are} owned by ${plural(r.companies.length, "company", "companies")} with ${plural(r.contacts.length, "contact")} on file: `;
       out.push(lead + listify(r.contacts.map((k) => `${k.name}, ${k.title} at ${companyById(k.companyId)?.name} (${ago(k)})`)) + ".");
       if (r.coordinate.length) {
         out.push(

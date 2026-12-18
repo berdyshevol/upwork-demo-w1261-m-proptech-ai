@@ -1,7 +1,15 @@
+/** Compact price: $20M, $11.2M, $865K, $1M. Zeros are trimmed only after a decimal point. */
 export function money(n: number): string {
-  if (n >= 1_000_000) return `$${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 2).replace(/\.?0+$/, "")}M`;
-  if (n >= 1_000) return `$${Math.round(n / 1_000)}K`;
+  const trim = (x: string) => (x.includes(".") ? x.replace(/0+$/, "").replace(/\.$/, "") : x);
+  const k = Math.round(n / 1_000);
+  if (n >= 1_000_000 || k >= 1_000) return `$${trim((n / 1_000_000).toFixed(2))}M`;
+  if (n >= 1_000) return `$${k}K`;
   return `$${n}`;
+}
+
+/** "1 unit", "2 units"; pass the plural for irregular words ("company", "companies"). */
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`;
 }
 
 export function moneyFull(n: number): string {

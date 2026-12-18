@@ -1,6 +1,6 @@
 import { execute, normalizePlan, type Plan } from "./agent";
-import { companyById, contactById, propertiesOf, propertyById, properties, CITIES, PROPERTY_TYPES, STATUSES } from "./data";
-import { money } from "./format";
+import { companies, companyById, contactById, contacts, propertiesOf, propertyById, properties, CITIES, PROPERTY_TYPES, STATUSES } from "./data";
+import { money, since } from "./format";
 import { sanitizeTouches, withTouches, type Touches } from "./touches";
 
 /**
@@ -55,8 +55,8 @@ export function buildPrompt(t: Task, touches: Touches = {}): string {
 export function planPrompt(question: string): string {
   return `You are the planner of a real-estate sales assistant. You do NOT answer the question. You choose which tools to run.
 Tools run as a pipeline in this order (each works on the previous step's output):
-1. searchListings {city?, type?, status?, minUnits?, minPrice?, maxPrice?}  -> properties
-   city: ${CITIES.join(" | ")}; type: ${PROPERTY_TYPES.join(" | ")}; status: ${STATUSES.join(" | ")}; prices in US dollars.
+1. searchListings {address?, city?, type?, status?, minUnits?, minPrice?, maxPrice?}  -> properties
+   address: a street address the user names, e.g. "300 W 6th St" (use it for "who owns <address>" questions); city: ${CITIES.join(" | ")}; type: ${PROPERTY_TYPES.join(" | ")}; status: ${STATUSES.join(" | ")}; prices in US dollars.
 2. getOwner {} -> the owner companies (LLCs, LPs, trusts) of those properties
 3. getContacts {notContactedDays?, side?, role?} -> people. side "owner" (default, people at the owner companies) or "broker" (listing brokers). notContactedDays N keeps only people not reached in N+ days. role: owner | asset manager | broker.
 4. draftOutreach {limit} -> email drafts for the first N contacts (max 5). Only if the user asks for drafts/outreach.
@@ -67,19 +67,131 @@ Return ONLY JSON, no prose, shaped like:
 Question: ${JSON.stringify(question)}`;
 }
 
-export function phrasePrompt(question: string, plan: Plan, touches: Touches): string {
+/**
+ * Everything the phrasing model may say, by name. Each property carries its
+ * owner and listing broker; each owner company carries ALL its people on file
+ * with last-contact recency (not only the ones the filter matched), so the
+ * model cannot conclude "no broker" or "no contacts on file" from a gap.
+ */
+export interface PhraseFacts {
+  properties: { address: string; city: string; type: string; units: number; price: string; status: string; ownerCompany: string; listingBroker: string }[];
+  ownerCompanies: { name: string; kind: string; peopleOnFile: { name: string; title: string; lastContact: string }[] }[];
+  contactFilter: string | null;
+  matchingContacts: { name: string; title: string; company: string; role: string; lastContact: string; notes: string }[];
+  recentlyReachedColleagues: { name: string; company: string; lastContact: string }[];
+  draftsPrepared: number;
+}
+
+export function phraseFacts(plan: Plan, touches: Touches = {}): PhraseFacts {
   const r = execute(plan, touches);
-  const facts = {
-    properties: r.properties.map((p) => ({ id: p.id, address: p.address, city: p.city, type: p.type, units: p.units, price: money(p.price), status: p.status, ownerId: p.ownerId })),
-    ownerCompanies: r.companies.map((c) => ({ id: c.id, name: c.name, kind: c.kind })),
-    contacts: r.contacts.map((c) => ({ id: c.id, name: c.name, title: c.title, companyId: c.companyId, lastContact: c.daysSinceContact === null ? "never" : `${c.daysSinceContact} days ago`, notes: c.loggedNote || c.notes })),
-    recentlyReachedColleagues: r.coordinate.map((c) => ({ name: c.name, companyId: c.companyId, lastContact: `${c.daysSinceContact} days ago` })),
+  const people = withTouches(touches);
+  const contactStep = plan.steps.find((s) => s.tool === "getContacts");
+  const cArgs = contactStep?.tool === "getContacts" ? contactStep.args : undefined;
+  const side = cArgs?.side === "broker" ? "listing brokers of these properties" : "owner-side contacts at these owner companies";
+  return {
+    properties: r.properties.map((p) => ({
+      address: p.address,
+      city: p.city,
+      type: p.type,
+      units: p.units,
+      price: money(p.price),
+      status: p.status,
+      ownerCompany: companyById(p.ownerId)?.name ?? "unknown",
+      listingBroker: `${contactById(p.brokerId)?.name} (${companyById(contactById(p.brokerId)?.companyId ?? "")?.name})`,
+    })),
+    ownerCompanies: r.companies.map((c) => ({
+      name: c.name,
+      kind: c.kind,
+      peopleOnFile: people.filter((k) => k.companyId === c.id).map((k) => ({ name: k.name, title: k.title, lastContact: since(k.daysSinceContact) })),
+    })),
+    contactFilter: cArgs
+      ? `${side}${cArgs.role ? `, role ${cArgs.role}` : ""}${cArgs.notContactedDays !== undefined ? `, NOT reached in ${cArgs.notContactedDays}+ days (people reached more recently are left out of matchingContacts but are still on file)` : ""}`
+      : null,
+    matchingContacts: r.contacts.map((c) => ({
+      name: c.name,
+      title: c.title,
+      company: companyById(c.companyId)?.name ?? "",
+      role: c.role,
+      lastContact: since(c.daysSinceContact),
+      notes: c.loggedNote || c.notes,
+    })),
+    recentlyReachedColleagues: r.coordinate.map((c) => ({ name: c.name, company: companyById(c.companyId)?.name ?? "", lastContact: since(c.daysSinceContact) })),
     draftsPrepared: r.drafts.length,
   };
-  return `You are a concise assistant for a commercial real-estate sales rep. Answer the rep's question in at most 4 plain sentences (under 100 words) using ONLY the tool results below. Name people and companies, include day counts and prices exactly as given, and add one practical next step grounded in the contact notes. If a colleague at the same company was reached recently, say to coordinate with them. If the results are empty, say so plainly. No markdown, no lists, no headings, do not invent data, do not mention record ids.
+}
+
+export function phrasePrompt(question: string, plan: Plan, touches: Touches): string {
+  const facts = phraseFacts(plan, touches);
+  return `You are a concise assistant for a commercial real-estate sales rep. Answer the rep's question in at most 4 plain sentences (under 100 words) using ONLY the tool results below. Name people and companies, include day counts and prices exactly as given, and add one practical next step grounded in the contact notes. If a colleague at the same company was reached recently, say to coordinate with them.
+Rules: every property lists its owner company and listing broker, so never say a property has no broker or no owner. peopleOnFile lists EVERY person at an owner company; if a company is missing from matchingContacts it is because its people were reached recently, never because it has no contacts on file. Only say results are empty when properties is empty. Mention no person, company, address, price or day count that is not in the results. No markdown, no lists, no headings.
 
 Question: ${JSON.stringify(question)}
 Tool results (JSON): ${JSON.stringify(facts)}`;
+}
+
+/* ---- fact check on the phrased answer (deterministic, runs in the browser) ---- */
+
+const NEG_CONTACT = /\b(?:no (?:known |listed |owner[- ]side )?contacts? (?:on file|listed|recorded|information|details)|no (?:known|listed) contacts?|(?:has|have|had) no contacts?|without (?:any )?contacts?|no one on file|nobody on file)\b/i;
+const NEG_BROKER = /\b(?:no (?:listing )?brokers?\b|without (?:a |any )?(?:listing )?brokers?\b|not (?:listed|represented) by any broker|unrepresented)/i;
+
+function amount(num: string, unit: string | undefined): number {
+  const n = Number(num.replace(/,/g, ""));
+  const u = (unit ?? "").toLowerCase();
+  if (u === "m" || u === "mm" || u === "million") return n * 1_000_000;
+  if (u === "k" || u === "thousand") return n * 1_000;
+  return n;
+}
+
+/**
+ * Checks a model-written answer against the tool results it was given:
+ * no record names that are not in the results, no "no broker" / "no contacts
+ * on file" claims the results contradict, and no day counts or prices that do
+ * not appear in the results or the question. Any problem means the UI shows the
+ * deterministic answer instead.
+ */
+export function checkPhrased(answer: string, question: string, plan: Plan, touches: Touches = {}): { ok: boolean; problems: string[] } {
+  const facts = phraseFacts(plan, touches);
+  const problems: string[] = [];
+  const text = answer.replace(/[’]/g, "'");
+  const lower = text.toLowerCase();
+  const inFacts = JSON.stringify(facts).toLowerCase();
+
+  const universe = [...contacts.map((c) => c.name), ...companies.map((c) => c.name), ...properties.map((p) => p.address)];
+  for (const name of universe) {
+    if (lower.includes(name.toLowerCase()) && !inFacts.includes(name.toLowerCase())) problems.push(`mentions ${name}, which is not in the tool results`);
+  }
+
+  const sentences = text.split(/(?<=[.!?])\s+/);
+  for (const s of sentences) {
+    if (NEG_CONTACT.test(s)) {
+      const named = facts.ownerCompanies.filter((c) => s.toLowerCase().includes(c.name.toLowerCase()) || s.toLowerCase().includes(c.name.toLowerCase().replace(/ (llc|lp)$/, "")));
+      const contradicted = named.length ? named.filter((c) => c.peopleOnFile.length > 0) : facts.ownerCompanies.length && facts.ownerCompanies.every((c) => c.peopleOnFile.length > 0) ? facts.ownerCompanies : [];
+      for (const c of contradicted.slice(0, 3)) problems.push(`says no contacts on file, but ${c.name} has ${c.peopleOnFile.map((k) => k.name).join(", ")}`);
+    }
+    if (NEG_BROKER.test(s) && facts.properties.length) problems.push(`says there is no broker, but the listings are brokered by ${[...new Set(facts.properties.map((p) => p.listingBroker))].join(", ")}`);
+  }
+
+  const days = new Set<number>();
+  for (const k of [...facts.matchingContacts, ...facts.recentlyReachedColleagues, ...facts.ownerCompanies.flatMap((c) => c.peopleOnFile)]) {
+    const m = k.lastContact.match(/^(\d+) days?/);
+    if (m) days.add(Number(m[1]));
+    if (k.lastContact === "today") days.add(0);
+  }
+  for (const s of plan.steps) if (s.tool === "getContacts" && s.args.notContactedDays !== undefined) days.add(s.args.notContactedDays);
+  for (const m of question.matchAll(/\d+/g)) days.add(Number(m[0]));
+  for (const m of text.matchAll(/\b(\d+)[ -](?:\+ )?days?\b/gi)) {
+    if (!days.has(Number(m[1]))) problems.push(`says ${m[0]}, which no record shows`);
+  }
+
+  const prices = properties.filter((p) => facts.properties.some((f) => f.address === p.address)).map((p) => p.price);
+  const allowed = [...prices, prices.reduce((a, b) => a + b, 0)];
+  for (const s of plan.steps) if (s.tool === "searchListings") allowed.push(...[s.args.minPrice, s.args.maxPrice].filter((x): x is number => !!x));
+  for (const m of question.matchAll(/\$?\s?([\d.,]+)\s*(m|mm|million|k|thousand)?\b/gi)) allowed.push(amount(m[1], m[2] || (Number(m[1]) < 1000 ? "m" : undefined)));
+  for (const m of text.matchAll(/\$\s?([\d][\d,]*(?:\.\d+)?)\s*(mm|m|million|k|thousand)?\b/gi)) {
+    const v = amount(m[1], m[2]);
+    if (!allowed.some((a) => Math.abs(a - v) <= Math.max(1, a * 0.006))) problems.push(`quotes ${m[0].trim()}, which matches no listing price`);
+  }
+  return { ok: problems.length === 0, problems };
 }
 
 export function describePrompt(propertyId: string): string {

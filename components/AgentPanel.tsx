@@ -4,17 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import type { ExecResult } from "@/lib/agent";
 import { companyById, contactById, propertyById } from "@/lib/data";
 import { liveVia, readTouches, runTask } from "@/lib/liveClient";
-import { parsePlanText } from "@/lib/tasks";
+import { checkPhrased, parsePlanText } from "@/lib/tasks";
 import { RecLink } from "./ui";
 import { DraftCard } from "./DraftCard";
 
-export const EXAMPLES = [
-  "Which multifamily owners in Austin haven't been contacted in 60 days?",
-  "Draft outreach to Dallas owners not contacted in 60 days",
-  "Who owns the office buildings we have listed?",
-  "Active multifamily with 30+ units under $12M",
-  "Which brokers have active listings in San Antonio?",
-];
+import { EXAMPLES } from "./examples";
 
 type Phase = "idle" | "planning" | "executing" | "phrasing" | "done";
 type Run = ExecResult & { planner: "model" | "rules" };
@@ -87,9 +81,16 @@ export function AgentPanel() {
     setPhase("phrasing");
     const phrased = await runTask({ task: "phrase", question, plan: r.plan }, touches, alive);
     if (!alive()) return;
-    if (phrased.kind === "done") {
+    const check = phrased.kind === "done" ? checkPhrased(phrased.text, question, r.plan, touches) : null;
+    if (phrased.kind === "done" && check?.ok) {
       setAnswer(phrased.text);
-      setWriter({ by: "model", note: `Written by ${phrased.via} from the tool results above` });
+      setWriter({ by: "model", note: `Written by ${phrased.via} from the tool results above; fact check passed` });
+    } else if (phrased.kind === "done") {
+      setAnswer(r.answer);
+      setWriter({
+        by: "template",
+        note: `Assembled from the tool results because the model's answer failed the fact check (${check?.problems[0]})`,
+      });
     } else {
       setAnswer(r.answer);
       setWriter({ by: "template", note: `Assembled from the tool results: ${phrased.message.toLowerCase()}` });
@@ -153,7 +154,8 @@ export function AgentPanel() {
         <div className="mt-4 rounded-lg bg-slate-50 p-3 text-[11px] leading-relaxed text-slate-600">
           <strong className="text-slate-800">Tools:</strong> <code>searchListings</code> → <code>getOwner</code> → <code>getContacts</code> →{" "}
           <code>draftOutreach</code>. The model only plans and phrases; the tools are plain TypeScript, so every number in the answer traces back to a
-          record. If the model is busy, a rules planner and a templated answer take over.
+          record. A fact check compares the model&apos;s answer with the tool results; if it names anyone or anything the tools did not return, or
+          contradicts them, the templated answer is shown instead. If the model is busy, a rules planner and a templated answer take over.
         </div>
       </section>
 

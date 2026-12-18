@@ -3,7 +3,7 @@ import { notFound } from "next/navigation";
 import { PeopleList } from "@/components/PeopleList";
 import { Card, RecLink, StatusBadge, TypeLabel } from "@/components/ui";
 import { companies, companyById, contactsOf, properties, propertiesOf } from "@/lib/data";
-import { money } from "@/lib/format";
+import { money, plural } from "@/lib/format";
 
 export function generateStaticParams() {
   return companies.map((c) => ({ id: c.id }));
@@ -35,7 +35,7 @@ export default async function CompanyPage({ params }: { params: Promise<{ id: st
                 <div>
                   <RecLink href={`/listings/${p.id}`}>{p.address}</RecLink>
                   <div className="text-xs text-slate-500">
-                    {p.city} · <TypeLabel type={p.type} /> · {p.units} units
+                    {p.city} · <TypeLabel type={p.type} /> · {plural(p.units, "unit")}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">

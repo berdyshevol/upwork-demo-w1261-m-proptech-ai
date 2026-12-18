@@ -25,12 +25,12 @@ export function Header() {
           <span>PropTech Workspace</span>
           <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-slate-300">demo</span>
         </Link>
-        <nav className="order-3 -mx-1 flex w-full gap-1 overflow-x-auto text-sm sm:order-none sm:w-auto" aria-label="Main">
+        <nav className="order-3 -mx-1 flex w-full flex-wrap gap-1 text-sm sm:order-none sm:w-auto" aria-label="Main">
           {NAV.map((n) => (
             <Link
               key={n.href}
               href={n.href}
-              className={`whitespace-nowrap rounded-md px-3 py-1.5 ${active(n.href) ? "bg-slate-700 text-white" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}
+              className={`whitespace-nowrap rounded-md px-2.5 py-1.5 sm:px-3 ${active(n.href) ? "bg-slate-700 text-white" : "text-slate-300 hover:bg-slate-800 hover:text-white"}`}
             >
               {n.label}
             </Link>
@@ -63,8 +63,24 @@ function ByokDialog({ onClose }: { onClose: () => void }) {
       setSaved(true);
     }
   }, []);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
   return (
-    <div role="dialog" aria-label="AI settings" className="fixed inset-0 z-50 grid place-items-center bg-slate-900/60 p-4 text-slate-900">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="AI settings"
+      data-testid="dialog-backdrop"
+      className="fixed inset-0 z-50 grid place-items-center bg-slate-900/60 p-4 text-slate-900"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="w-full max-w-md rounded-xl bg-white p-5 shadow-xl">
         <h2 className="text-base font-semibold">AI settings</h2>
         <p className="mt-1 text-sm text-slate-600">

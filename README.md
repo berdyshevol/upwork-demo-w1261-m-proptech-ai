@@ -23,6 +23,10 @@ number is fictional. "Today" is fixed at Dec 15, 2026 so day counts never drift.
 
 - The model only plans (JSON tool plan, validated and normalised by `lib/agent.ts#normalizePlan`) and phrases (answer
   written from the tool results). Tools are deterministic, so every number traces to a record.
+- The phrasing prompt gets each listing's owner and listing broker, and every person on file at each owner company with
+  last-contact recency (`lib/tasks.ts#phraseFacts`). The phrased answer then goes through a deterministic fact check
+  (`checkPhrased`): record names not in the results, "no broker" / "no contacts on file" claims the results contradict, or
+  day counts and prices no record shows all reject it, and the templated answer is shown with the reason.
 - With no key, `/api/llm` builds the prompt server-side from a task name + record ids (not a relay) and queues it on the
   author's shared model gateway (`DEMO_LLM_URL`, no credential in this repo). The browser polls `/api/llm/<handle>`; the
   gateway job id rides in an HMAC-signed httpOnly cookie (`DEMO_HANDLE_SECRET`, a signing key only).

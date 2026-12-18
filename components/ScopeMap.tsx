@@ -36,8 +36,23 @@ export function ScopeMap() {
           Python fits where it pays off (data pipelines, enrichment jobs) behind the same API.
         </p>
       </div>
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] text-left text-sm">
+      <ul className="divide-y divide-slate-100 md:hidden" data-testid="scope-cards">
+        {ROWS.map((r) => (
+          <li key={r.scope} className="px-4 py-3 text-sm">
+            <p className="font-medium text-slate-900">{r.scope}</p>
+            <p className="mt-1 text-slate-700">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">In this demo: </span>
+              {r.demo}
+            </p>
+            <p className="mt-1 text-slate-600">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-slate-500">In production: </span>
+              {r.production}
+            </p>
+          </li>
+        ))}
+      </ul>
+      <div className="hidden md:block">
+        <table className="w-full text-left text-sm">
           <thead className="bg-slate-50 text-[11px] uppercase tracking-wide text-slate-500">
             <tr>
               <th className="px-4 py-2 font-medium">Your scope</th>

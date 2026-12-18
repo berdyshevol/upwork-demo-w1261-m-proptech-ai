@@ -95,3 +95,39 @@ describe("tools + answer", () => {
     expect(execute(rulesPlan("sold office listings in Austin")).answer).toBe("No sold office listings in Austin in the sample data.");
   });
 });
+
+describe("address search", () => {
+  it("rules planner finds a listing by street address, in any spelling", () => {
+    for (const q of ["Who owns 300 W 6th St?", "who owns 300 west 6th street", "Owner of 300 W. 6th"]) {
+      const r = execute(rulesPlan(q));
+      expect(r.properties.map((p) => p.address), q).toEqual(["300 W 6th St"]);
+      expect(r.companies.map((c) => c.name), q).toEqual(["Congress Ridge Capital LLC"]);
+    }
+    expect(execute(rulesPlan("Who owns 300 W 6th St?")).answer).toBe("1 listing at 300 W 6th St, owned by 1 company: Congress Ridge Capital LLC (1).");
+  });
+  it("a model plan with an address is kept and narrows the search", () => {
+    const plan = normalizePlan({ steps: [{ tool: "searchListings", args: { address: "300 W 6th St" } }, { tool: "getOwner", args: {} }] })!;
+    expect(plan.steps[0]).toEqual({ tool: "searchListings", args: { address: "300 W 6th St" } });
+    expect(execute(plan).properties).toHaveLength(1);
+  });
+  it("an unknown address returns nothing instead of every listing", () => {
+    const r = execute(rulesPlan("Who owns 77 Nowhere Rd?"));
+    expect(r.properties).toHaveLength(0);
+    expect(r.answer).toBe("No listings at 77 Nowhere Rd in the sample data.");
+  });
+  it("does not mistake '300' for '3000' or a number for an address", () => {
+    expect(normalizePlan({ steps: [{ tool: "searchListings", args: { address: "300" } }] })!.steps[0].args).toEqual({});
+    expect(searchListings({ address: "3000 W 6th St" })).toHaveLength(0);
+    expect(rulesPlan("Active multifamily with 30+ units under $12M").steps[0].args).not.toHaveProperty("address");
+  });
+});
+
+describe("pluralization in trace and answers", () => {
+  it("says 1 unit and 1 listing broker", () => {
+    const sf = execute(rulesPlan("single-family listings in Austin"));
+    expect(sf.trace[0].items[0].sub).toContain("· 1 unit ·");
+    const b = execute({ steps: [{ tool: "searchListings", args: { address: "1101 Broadway" } }, { tool: "getContacts", args: { side: "broker" } }] });
+    expect(b.trace[1].summary).toBe("1 listing broker");
+    expect(b.answer).toContain("1 listing at 1101 Broadway is listed by 1 broker: Luis Ortega (Bluebonnet Realty Group, 1 listing)");
+  });
+});

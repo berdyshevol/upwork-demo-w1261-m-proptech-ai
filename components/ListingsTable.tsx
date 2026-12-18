@@ -1,21 +1,52 @@
 "use client";
 
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useMemo, useState } from "react";
 import { CITIES, companyById, PROPERTY_TYPES, properties, STATUSES } from "@/lib/data";
-import { money } from "@/lib/format";
+import { money, plural } from "@/lib/format";
 import { useTouches } from "@/lib/liveClient";
 import { withTouches } from "@/lib/touches";
 import { Recency, RecLink, StatusBadge, TypeLabel } from "./ui";
 
 const sel = "rounded-md border border-slate-300 bg-white px-2 py-1.5 text-sm";
 
+const FILTERS = ["q", "city", "type", "status", "units"] as const;
+type Filter = (typeof FILTERS)[number];
+
+const ALLOWED: Partial<Record<Filter, readonly string[]>> = { city: CITIES, type: PROPERTY_TYPES, status: STATUSES, units: ["10", "20", "30", "50"] };
+
+function readFilters(params: URLSearchParams): Record<Filter, string> {
+  const out = {} as Record<Filter, string>;
+  for (const k of FILTERS) {
+    const v = params.get(k) ?? "";
+    out[k] = ALLOWED[k] && !ALLOWED[k]!.includes(v) ? "" : v.slice(0, 80);
+  }
+  return out;
+}
+
+/**
+ * Filters live in the URL (?city=Austin&type=multifamily...) so a reload or a
+ * shared link keeps them. React state is the source of truth while the page is
+ * open; each change is mirrored to the URL synchronously with replaceState.
+ */
 export function ListingsTable() {
-  const [text, setText] = useState("");
-  const [city, setCity] = useState("");
-  const [type, setType] = useState("");
-  const [status, setStatus] = useState("");
-  const [minUnits, setMinUnits] = useState("");
+  const params = useSearchParams();
+  const [f, setF] = useState(() => readFilters(new URLSearchParams(params.toString())));
+  const setFilters = (patch: Partial<Record<Filter, string>>) => {
+    setF((prev) => {
+      const next = { ...prev, ...patch };
+      const qs = new URLSearchParams(Object.entries(next).filter(([, v]) => v)).toString();
+      window.history.replaceState(window.history.state, "", qs ? `${window.location.pathname}?${qs}` : window.location.pathname);
+      return next;
+    });
+  };
+  const { q: text, city, type, status, units: minUnits } = f;
+  const setText = (v: string) => setFilters({ q: v });
+  const setCity = (v: string) => setFilters({ city: v });
+  const setType = (v: string) => setFilters({ type: v });
+  const setStatus = (v: string) => setFilters({ status: v });
+  const setMinUnits = (v: string) => setFilters({ units: v });
   const touches = useTouches();
   const people = useMemo(() => withTouches(touches), [touches]);
 
@@ -69,13 +100,7 @@ export function ListingsTable() {
         <button
           type="button"
           className="rounded-md px-2 py-1.5 text-sm text-slate-600 hover:bg-slate-100"
-          onClick={() => {
-            setText("");
-            setCity("");
-            setType("");
-            setStatus("");
-            setMinUnits("");
-          }}
+          onClick={() => setFilters({ q: "", city: "", type: "", status: "", units: "" })}
         >
           Reset
         </button>
@@ -108,7 +133,7 @@ export function ListingsTable() {
                     </Link>
                     <div className="text-xs text-slate-500">
                       {p.city}, TX {p.zip}
-                      <span className="sm:hidden"> · {p.type} · {p.units} units</span>
+                      <span className="sm:hidden"> · {p.type} · {plural(p.units, "unit")}</span>
                     </div>
                   </td>
                   <td className="hidden px-3 py-2 sm:table-cell">
