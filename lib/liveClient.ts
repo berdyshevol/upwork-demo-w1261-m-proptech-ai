@@ -40,7 +40,7 @@ export async function runTask(task: Task, touches: Touches, alive: () => boolean
     const body = (await res.json().catch(() => ({}))) as { id?: string; error?: string; reason?: string };
     if (!res.ok || !body.id) {
       if (body.reason === "off") return { kind: "fallback", reason: "off", message: "Live model is off on this deploy" };
-      if (body.reason === "rate_limited") return { kind: "fallback", reason: "busy", message: "The shared model is busy (rate limit)" };
+      if (body.reason === "rate_limited") return { kind: "fallback", reason: "busy", message: "The shared model is busy right now (rate limit, about 6 calls a minute)" };
       return { kind: "fallback", reason: "error", message: body.error ?? "Live model unavailable" };
     }
     const started = Date.now();

@@ -92,7 +92,7 @@ export function AgentPanel() {
       setWriter({ by: "model", note: `Written by ${phrased.via} from the tool results above` });
     } else {
       setAnswer(r.answer);
-      setWriter({ by: "template", note: `Assembled from the tool results (${phrased.message.toLowerCase()})` });
+      setWriter({ by: "template", note: `Assembled from the tool results: ${phrased.message.toLowerCase()}` });
     }
     setPhase("done");
   }
