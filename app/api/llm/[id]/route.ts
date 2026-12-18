@@ -2,6 +2,8 @@ import { cookies } from "next/headers";
 import { pollJob } from "@/lib/gateway";
 import { HANDLE_COOKIE_PREFIX, isHandle, verifyCookie } from "@/lib/handle";
 
+const MAX_OUTPUT_CHARS = 3000; // server-side cap on model text returned to the browser
+
 /** One status check of a shared-model job. Only the browser holding the signed cookie can poll. */
 export async function POST(_req: Request, ctx: { params: Promise<{ id: string }> }) {
   const { id: handle } = await ctx.params;
@@ -21,5 +23,5 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
   if (result.status === "running") return Response.json({ status: "running" }, { headers });
   jar.delete({ name, path: "/api/llm" });
   if (result.status === "error") return Response.json({ status: "error", message: result.message }, { headers });
-  return Response.json({ status: "done", text: result.response.slice(0, 6000) }, { headers });
+  return Response.json({ status: "done", text: result.response.slice(0, MAX_OUTPUT_CHARS) }, { headers });
 }

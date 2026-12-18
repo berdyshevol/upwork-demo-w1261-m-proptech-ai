@@ -101,6 +101,20 @@ Contact: ${JSON.stringify({ name: c.name, title: c.title, company: company.name,
 Their properties: ${JSON.stringify(props)}`;
 }
 
+/**
+ * The prompt for the shared gateway (no-key path). Visitor-typed note text is
+ * dropped: only the touch DATE (validated ISO, not after TODAY) is kept, so the
+ * prompt is built from server-side seed records, enums, numbers and the
+ * length-capped question. Returns the exact string sent as the gateway body.
+ */
+export function gatewayPrompt(body: unknown): { ok: true; prompt: string } | { ok: false; status: 400; error: string } {
+  const input = readTask(body);
+  if (!input.ok) return input;
+  const datesOnly: Touches = {};
+  for (const [id, t] of Object.entries(input.touches)) datesOnly[id] = { date: t.date, note: "" };
+  return { ok: true, prompt: buildPrompt(input.task, datesOnly) };
+}
+
 /** Pulls a plan out of model text (tolerates code fences and surrounding prose). */
 export function parsePlanText(text: string): Plan | null {
   const start = text.indexOf("{");
